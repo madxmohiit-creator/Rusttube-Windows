@@ -1,0 +1,1052 @@
+import {
+    Button,
+    ComboBox,
+    LineEdit,
+    ScrollView,
+    Spinner,
+    Switch,
+} from "std-widgets.slint";
+
+export struct VideoCardData {
+    id: string,
+    title: string,
+    channel: string,
+    duration: string,
+    thumbnail: image,
+    has-thumbnail: bool,
+}
+
+export struct VideoRow {
+    items: [VideoCardData],
+}
+
+component FaderSlider inherits Rectangle {
+    in-out property <float> value: 0.0;
+    in property <color> accent: #4696ff;
+    callback changed-value(float);
+
+    height: 28px;
+    background: transparent;
+
+    track := Rectangle {
+        y: (parent.height - 4px) / 2;
+        height: 4px;
+        width: parent.width;
+        border-radius: 2px;
+        background: #484e5c;
+
+        Rectangle {
+            x: 0px;
+            y: 0px;
+            height: 4px;
+            width: clamp(root.value, 0.0, 1.0) * parent.width;
+            border-radius: 2px;
+            background: root.accent;
+        }
+    }
+
+    knob := Rectangle {
+        x: clamp(root.value, 0.0, 1.0) * (parent.width - self.width);
+        y: (parent.height - self.height) / 2;
+        width: touch.has-hover || touch.pressed ? 11px : 9px;
+        height: touch.has-hover || touch.pressed ? 20px : 18px;
+        border-radius: 3px;
+        background: #eceef2;
+        border-width: 1px;
+        border-color: #00000080;
+        drop-shadow-offset-y: 2px;
+        drop-shadow-blur: 4px;
+        drop-shadow-color: #00000090;
+    }
+
+    touch := TouchArea {
+        pointer-event(event) => {
+            if (event.kind == PointerEventKind.down || (event.kind == PointerEventKind.move && self.pressed)) {
+                root.value = clamp(self.mouse-x / max(root.width, 1px), 0.0, 1.0);
+                root.changed-value(root.value);
+            }
+        }
+    }
+}
+
+component VideoCard inherits Rectangle {
+    in property <VideoCardData> data;
+    in property <length> thumb-height: 150px;
+    in property <string> hover-video-id;
+    in property <float> hover-progress;
+    in property <string> preview-video-id;
+    in property <image> preview-image;
+
+    callback clicked(string);
+    callback hover-changed(string, bool);
+
+    border-radius: 10px;
+    background: touch.has-hover ? #23242b : transparent;
+    animate background { duration: 130ms; easing: ease-out; }
+
+    VerticalLayout {
+        padding: 4px;
+        spacing: 6px;
+
+        thumb-box := Rectangle {
+            height: root.thumb-height;
+            border-radius: 10px;
+            clip: true;
+            background: #1c1d22;
+            border-width: 1px;
+            border-color: touch.has-hover ? #ffffff24 : #ffffff10;
+
+            if root.preview-video-id == root.data.id: Image {
+                width: 100%;
+                height: 100%;
+                source: root.preview-image;
+                image-fit: cover;
+            }
+
+            if root.preview-video-id != root.data.id && root.data.has-thumbnail: Image {
+                width: 100%;
+                height: 100%;
+                source: root.data.thumbnail;
+                image-fit: cover;
+            }
+
+            if root.data.duration != "" && root.preview-video-id != root.data.id: Rectangle {
+                x: parent.width - self.width - 8px;
+                y: parent.height - self.height - 8px;
+                width: dur-txt.preferred-width + 10px;
+                height: 18px;
+                border-radius: 4px;
+                background: #000000cc;
+
+                dur-txt := Text {
+                    text: root.data.duration;
+                    font-size: 11px;
+                    font-weight: 600;
+                    color: #f4f4f5;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                }
+            }
+
+            if root.preview-video-id == root.data.id: Rectangle {
+                x: 8px;
+                y: 8px;
+                width: 52px;
+                height: 18px;
+                border-radius: 4px;
+                background: #000000bf;
+                Text {
+                    text: "MUTED";
+                    font-size: 10px;
+                    font-weight: 700;
+                    color: white;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                }
+            }
+
+            touch := TouchArea {
+                mouse-cursor: pointer;
+                clicked => { root.clicked(root.data.id); }
+                changed has-hover => { root.hover-changed(root.data.id, self.has-hover); }
+            }
+        }
+
+        Text {
+            text: root.data.title;
+            font-size: 13.5px;
+            font-weight: 600;
+            color: #f4f4f5;
+            wrap: word-wrap;
+            overflow: elide;
+            max-height: 38px;
+        }
+
+        Text {
+            text: root.data.channel;
+            font-size: 12px;
+            color: #a1a1aa;
+            overflow: elide;
+        }
+    }
+}
+
+export component MainWindow inherits Window {
+    title: "RustTube";
+    preferred-width: 1120px;
+    preferred-height: 760px;
+    min-width: 780px;
+    min-height: 540px;
+    background: #141417;
+
+    in-out property <string> search-query: "";
+    in-out property <bool> sidebar-open: false;
+    in-out property <string> active-tab-label: "Home";
+    in-out property <string> status-text: "Loading Home...";
+    in-out property <bool> is-loading-feed: false;
+    in-out property <bool> is-loading-more: false;
+    in-out property <bool> has-more: false;
+    in-out property <int> view-mode: 0;
+    in-out property <bool> is-home-tab: true;
+
+    in-out property <bool> redesigned-home: false;
+    in-out property <bool> edge-blur: false;
+    in-out property <bool> nav-animation: true;
+    in-out property <bool> background-playback: true;
+    in-out property <bool> algo-caching: true;
+    in-out property <bool> cleared-recently: false;
+
+    in-out property <[VideoCardData]> top-videos: [];
+    in-out property <[VideoCardData]> shorts-list: [];
+    in-out property <[VideoRow]> feed-rows: [];
+    in-out property <string> hover-video-id: "";
+    in-out property <float> hover-progress: 0.0;
+    in-out property <string> preview-video-id: "";
+    in-out property <image> preview-image;
+
+    in-out property <string> watch-title: "";
+    in-out property <string> watch-channel: "";
+    in-out property <[VideoCardData]> related-videos: [];
+    in-out property <bool> is-opening-video: false;
+    in-out property <bool> is-playing: false;
+    in-out property <bool> is-fullscreen: false;
+    in-out property <image> video-frame;
+    in-out property <float> seek-ratio: 0.0;
+    in-out property <string> time-text: "0:00 / 0:00";
+    in-out property <float> volume: 0.8;
+    in-out property <bool> muted: false;
+    in-out property <[string]> quality-options: ["480p"];
+    in-out property <int> selected-quality-idx: 0;
+    in-out property <[string]> audio-options: ["Default"];
+    in-out property <int> selected-audio-idx: 0;
+
+    callback submit-search();
+    callback select-tab(string);
+    callback open-settings();
+    callback close-settings();
+    callback clear-algorithm();
+    callback redesigned-home-toggled();
+    callback open-video(string);
+    callback thumb-hover-changed(string, bool);
+    callback load-more();
+    callback back-from-watch();
+    callback toggle-play();
+    callback seek-to-ratio(float);
+    callback skip-seconds(int);
+    callback toggle-mute();
+    callback set-volume(float);
+    callback change-volume(float);
+    callback quality-selected(int);
+    callback audio-selected(int);
+    callback toggle-fullscreen();
+    callback exit-fullscreen();
+
+    VerticalLayout {
+        spacing: 0px;
+
+        if !(root.is-fullscreen && root.view-mode == 1): Rectangle {
+            height: 54px;
+            background: #1c1d22;
+            border-width: 1px;
+            border-color: #ffffff10;
+
+            HorizontalLayout {
+                padding-left: 12px;
+                padding-right: 16px;
+                spacing: 12px;
+                alignment: stretch;
+
+                Rectangle {
+                    y: (parent.height - 36px) / 2;
+                    width: 36px;
+                    height: 36px;
+                    border-radius: 8px;
+                    background: ham-touch.has-hover || root.sidebar-open ? #2c2e38 : #23252d;
+                    border-width: 1px;
+                    border-color: #ffffff16;
+
+                    VerticalLayout {
+                        padding-left: 8px;
+                        padding-right: 8px;
+                        padding-top: 10px;
+                        padding-bottom: 10px;
+                        spacing: 4px;
+                        Rectangle { height: 2.5px; border-radius: 1.2px; background: #f4f4f5; }
+                        Rectangle { height: 2.5px; border-radius: 1.2px; background: #f4f4f5; }
+                        Rectangle { height: 2.5px; border-radius: 1.2px; background: #f4f4f5; }
+                    }
+
+                    ham-touch := TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => { root.sidebar-open = !root.sidebar-open; }
+                    }
+                }
+
+                // Search Bar (single native Fluent Dark LineEdit, no double-box overlap)
+                search-edit := LineEdit {
+                    y: (parent.height - 34px) / 2;
+                    height: 34px;
+                    min-width: 240px;
+                    max-width: 520px;
+                    horizontal-stretch: 1;
+                    text <=> root.search-query;
+                    placeholder-text: "Find...";
+                    font-size: 14.5px;
+                    accepted => { root.submit-search(); }
+                }
+
+                Rectangle {
+                    y: (parent.height - 36px) / 2;
+                    width: root.redesigned-home ? 40px : 64px;
+                    height: 36px;
+                    border-radius: 9px;
+                    background: find-touch.has-hover ? #30333e : #252730;
+                    border-width: 1px;
+                    border-color: #ffffff1a;
+
+                    if !root.redesigned-home: Text {
+                        text: "Find";
+                        font-size: 13.5px;
+                        font-weight: 600;
+                        color: #f4f4f5;
+                        horizontal-alignment: center;
+                        vertical-alignment: center;
+                    }
+
+                    if root.redesigned-home: Path {
+                        width: 20px;
+                        height: 20px;
+                        x: (parent.width - 20px) / 2;
+                        y: (parent.height - 20px) / 2;
+                        stroke: #f4f4f5;
+                        stroke-width: 2px;
+                        MoveTo { x: 13; y: 10; }
+                        LineTo { x: 19; y: 10; }
+                    }
+
+                    if root.redesigned-home: Rectangle {
+                        x: (parent.width - 20px) / 2;
+                        y: (parent.height - 13px) / 2;
+                        width: 13px;
+                        height: 13px;
+                        border-radius: 6.5px;
+                        border-width: 2px;
+                        border-color: #f4f4f5;
+                        background: transparent;
+                    }
+
+                    find-touch := TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => { root.submit-search(); }
+                    }
+                }
+
+                if root.is-loading-feed: Spinner {
+                    y: (parent.height - 20px) / 2;
+                    width: 20px;
+                    height: 20px;
+                    indeterminate: true;
+                }
+
+                Rectangle { horizontal-stretch: 1; }
+
+                if root.redesigned-home: Text {
+                    text: root.active-tab-label;
+                    font-size: 16px;
+                    font-weight: 700;
+                    color: #f4f4f5;
+                    vertical-alignment: center;
+                }
+
+                if !root.redesigned-home: Text {
+                    text: root.status-text;
+                    font-size: 12px;
+                    color: #a1a1aa;
+                    vertical-alignment: center;
+                }
+            }
+        }
+
+        main-area := Rectangle {
+            vertical-stretch: 1;
+            clip: true;
+
+            if root.view-mode == 0: Rectangle {
+                width: 100%;
+                height: 100%;
+
+                feed-scroll := ScrollView {
+                    width: 100%;
+                    height: 100%;
+
+                    changed content-y => {
+                        if (root.has-more && !root.is-loading-more && self.content-height > self.visible-height) {
+                            if (-self.content-y + self.visible-height >= self.content-height - 280px) {
+                                root.load-more();
+                            }
+                        }
+                    }
+
+                    VerticalLayout {
+                        padding: 16px;
+                        spacing: 12px;
+
+                        if root.redesigned-home && root.is-home-tab && root.top-videos.length > 0: VerticalLayout {
+                            spacing: 14px;
+
+                            HorizontalLayout {
+                                spacing: 16px;
+                                for v in root.top-videos: VideoCard {
+                                    horizontal-stretch: 1;
+                                    data: v;
+                                    thumb-height: 210px;
+                                    hover-video-id: root.hover-video-id;
+                                    hover-progress: root.hover-progress;
+                                    preview-video-id: root.preview-video-id;
+                                    preview-image: root.preview-image;
+                                    clicked(id) => { root.open-video(id); }
+                                    hover-changed(id, h) => { root.thumb-hover-changed(id, h); }
+                                }
+                            }
+
+                            if root.shorts-list.length > 0: Rectangle { height: 1px; background: #ffffff14; }
+
+                            if root.shorts-list.length > 0: Text {
+                                text: "Shorts";
+                                font-size: 16px;
+                                font-weight: 700;
+                                color: #f4f4f5;
+                            }
+
+                            if root.shorts-list.length > 0: HorizontalLayout {
+                                spacing: 14px;
+                                for s in root.shorts-list: VideoCard {
+                                    horizontal-stretch: 1;
+                                    data: s;
+                                    thumb-height: 250px;
+                                    hover-video-id: root.hover-video-id;
+                                    hover-progress: root.hover-progress;
+                                    preview-video-id: root.preview-video-id;
+                                    preview-image: root.preview-image;
+                                    clicked(id) => { root.open-video(id); }
+                                    hover-changed(id, h) => { root.thumb-hover-changed(id, h); }
+                                }
+                            }
+
+                            if root.feed-rows.length > 0: Rectangle { height: 1px; background: #ffffff14; }
+                        }
+
+                        for row in root.feed-rows: HorizontalLayout {
+                            spacing: 14px;
+                            for item in row.items: VideoCard {
+                                horizontal-stretch: 1;
+                                data: item;
+                                thumb-height: 165px;
+                                hover-video-id: root.hover-video-id;
+                                hover-progress: root.hover-progress;
+                                preview-video-id: root.preview-video-id;
+                                preview-image: root.preview-image;
+                                clicked(id) => { root.open-video(id); }
+                                hover-changed(id, h) => { root.thumb-hover-changed(id, h); }
+                            }
+                        }
+
+                        if root.is-loading-more: HorizontalLayout {
+                            alignment: center;
+                            spacing: 8px;
+                            Spinner { width: 18px; height: 18px; indeterminate: true; }
+                            Text { text: "Loading more videos..."; color: #a1a1aa; font-size: 13px; }
+                        }
+                    }
+                }
+
+                Rectangle {
+                    x: 0px;
+                    y: 0px;
+                    width: parent.width;
+                    height: root.edge-blur ? 26px : 38px;
+                    visible: feed-scroll.content-y < -4px;
+                    background: root.edge-blur
+                        ? @linear-gradient(180deg, #141417cc 0%, #14141755 55%, #14141700 100%)
+                        : @linear-gradient(180deg, #000000c8 0%, #00000000 100%);
+                }
+
+                Rectangle {
+                    x: 0px;
+                    y: parent.height - self.height;
+                    width: parent.width;
+                    height: root.edge-blur ? 26px : 38px;
+                    visible: feed-scroll.content-height > feed-scroll.visible-height
+                        && (-feed-scroll.content-y + feed-scroll.visible-height < feed-scroll.content-height - 4px);
+                    background: root.edge-blur
+                        ? @linear-gradient(0deg, #141417cc 0%, #14141755 55%, #14141700 100%)
+                        : @linear-gradient(0deg, #000000cf 0%, #00000000 100%);
+                }
+            }
+
+            if root.view-mode == 1: player-focus := FocusScope {
+                width: 100%;
+                height: 100%;
+
+                key-pressed(event) => {
+                    if (event.text == " " || event.text == "k" || event.text == "K") {
+                        root.toggle-play();
+                        return accept;
+                    }
+                    if (event.text == Key.LeftArrow || event.text == "j" || event.text == "J") {
+                        root.skip-seconds(-10);
+                        return accept;
+                    }
+                    if (event.text == Key.RightArrow || event.text == "l" || event.text == "L") {
+                        root.skip-seconds(10);
+                        return accept;
+                    }
+                    if (event.text == Key.UpArrow) {
+                        root.change-volume(0.05);
+                        return accept;
+                    }
+                    if (event.text == Key.DownArrow) {
+                        root.change-volume(-0.05);
+                        return accept;
+                    }
+                    if (event.text == "m" || event.text == "M") {
+                        root.toggle-mute();
+                        return accept;
+                    }
+                    if (event.text == "f" || event.text == "F") {
+                        root.toggle-fullscreen();
+                        return accept;
+                    }
+                    if (event.text == Key.Escape) {
+                        if (root.is-fullscreen) {
+                            root.exit-fullscreen();
+                        } else {
+                            root.back-from-watch();
+                        }
+                        return accept;
+                    }
+                    return reject;
+                }
+
+                HorizontalLayout {
+                    padding: root.is-fullscreen ? 0px : 14px;
+                    spacing: root.is-fullscreen ? 0px : 16px;
+
+                    if !root.is-fullscreen: Rectangle {
+                        width: 280px;
+                        VerticalLayout {
+                            spacing: 10px;
+
+                            HorizontalLayout {
+                                alignment: start;
+                                Button {
+                                    text: "← Back";
+                                    clicked => { root.back-from-watch(); }
+                                }
+                            }
+
+                            Text {
+                                text: root.watch-title;
+                                font-size: 16px;
+                                font-weight: 700;
+                                color: #f4f4f5;
+                                wrap: word-wrap;
+                            }
+
+                            Text {
+                                text: "Channel: " + root.watch-channel;
+                                font-size: 13px;
+                                color: #a1a1aa;
+                            }
+
+                            Rectangle {
+                                border-radius: 8px;
+                                background: #1e1f26;
+                                border-width: 1px;
+                                border-color: #ffffff12;
+                                VerticalLayout {
+                                    padding: 8px;
+                                    spacing: 4px;
+                                    Text { text: "Shortcuts"; font-size: 12px; font-weight: 700; color: #f4f4f5; }
+                                    Text {
+                                        text: "Space/K: Pause • ←/→: -/+10s • ↑/↓: Vol • M: Mute • F: Fullscreen";
+                                        font-size: 11px;
+                                        color: #a1a1aa;
+                                        wrap: word-wrap;
+                                    }
+                                }
+                            }
+
+                            Text {
+                                text: "Suggested Next";
+                                font-size: 14px;
+                                font-weight: 700;
+                                color: #f4f4f5;
+                                visible: root.related-videos.length > 0;
+                            }
+
+                            ScrollView {
+                                vertical-stretch: 1;
+                                VerticalLayout {
+                                    spacing: 8px;
+                                    for rel in root.related-videos: Rectangle {
+                                        height: 62px;
+                                        border-radius: 8px;
+                                        background: rel-touch.has-hover ? #252730 : transparent;
+                                        HorizontalLayout {
+                                            padding: 4px;
+                                            spacing: 8px;
+                                            Rectangle {
+                                                width: 96px;
+                                                height: 54px;
+                                                border-radius: 6px;
+                                                clip: true;
+                                                background: #1c1d22;
+                                                if rel.has-thumbnail: Image {
+                                                    width: 100%;
+                                                    height: 100%;
+                                                    source: rel.thumbnail;
+                                                    image-fit: cover;
+                                                }
+                                            }
+                                            VerticalLayout {
+                                                horizontal-stretch: 1;
+                                                spacing: 2px;
+                                                Text {
+                                                    text: rel.title;
+                                                    font-size: 12px;
+                                                    font-weight: 600;
+                                                    color: #f4f4f5;
+                                                    wrap: word-wrap;
+                                                    overflow: elide;
+                                                    max-height: 34px;
+                                                }
+                                                Text {
+                                                    text: rel.channel;
+                                                    font-size: 11px;
+                                                    color: #a1a1aa;
+                                                    overflow: elide;
+                                                }
+                                            }
+                                        }
+                                        rel-touch := TouchArea {
+                                            mouse-cursor: pointer;
+                                            clicked => { root.open-video(rel.id); }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    VerticalLayout {
+                        horizontal-stretch: 1;
+                        spacing: root.is-fullscreen ? 0px : 10px;
+
+                        video-box := Rectangle {
+                            vertical-stretch: 1;
+                            border-radius: root.is-fullscreen ? 0px : 12px;
+                            clip: true;
+                            background: #0a0a0d;
+
+                            Image {
+                                width: 100%;
+                                height: 100%;
+                                source: root.video-frame;
+                                image-fit: contain;
+                            }
+
+                            if root.is-opening-video: VerticalLayout {
+                                alignment: center;
+                                spacing: 8px;
+                                Spinner {
+                                    x: (parent.width - 28px) / 2;
+                                    width: 28px;
+                                    height: 28px;
+                                    indeterminate: true;
+                                }
+                                Text {
+                                    text: "Loading stream...";
+                                    color: #e4e4e7;
+                                    horizontal-alignment: center;
+                                }
+                            }
+
+                            TouchArea {
+                                clicked => { player-focus.focus(); }
+                            }
+                        }
+
+                        Rectangle {
+                            height: 52px;
+                            border-radius: 26px;
+                            background: #181b22f0;
+                            border-width: 1px;
+                            border-color: #ffffff1f;
+                            drop-shadow-offset-y: 3px;
+                            drop-shadow-blur: 10px;
+                            drop-shadow-color: #00000080;
+
+                            HorizontalLayout {
+                                padding-left: 8px;
+                                padding-right: 8px;
+                                spacing: 10px;
+
+                                Rectangle {
+                                    y: (parent.height - 38px) / 2;
+                                    width: 38px;
+                                    height: 38px;
+                                    border-radius: 19px;
+                                    background: play-touch.pressed ? #262a32 : (play-touch.has-hover ? #404654 : #303540);
+                                    border-width: 1px;
+                                    border-color: play-touch.has-hover ? #ffffff44 : #ffffff20;
+                                    drop-shadow-offset-y: 2px;
+                                    drop-shadow-blur: 5px;
+                                    drop-shadow-color: #00000080;
+
+                                    if root.is-playing: HorizontalLayout {
+                                        padding-left: 13px;
+                                        padding-right: 13px;
+                                        padding-top: 12px;
+                                        padding-bottom: 12px;
+                                        spacing: 4px;
+                                        Rectangle { width: 4px; border-radius: 1.5px; background: #f4f4f5; }
+                                        Rectangle { width: 4px; border-radius: 1.5px; background: #f4f4f5; }
+                                    }
+
+                                    if !root.is-playing: Path {
+                                        x: 14px;
+                                        y: 12px;
+                                        width: 12px;
+                                        height: 14px;
+                                        fill: #f4f4f5;
+                                        MoveTo { x: 0; y: 0; }
+                                        LineTo { x: 12; y: 7; }
+                                        LineTo { x: 0; y: 14; }
+                                        LineTo { x: 0; y: 0; }
+                                    }
+
+                                    play-touch := TouchArea {
+                                        mouse-cursor: pointer;
+                                        clicked => {
+                                            player-focus.focus();
+                                            root.toggle-play();
+                                        }
+                                    }
+                                }
+
+                                FaderSlider {
+                                    y: (parent.height - 28px) / 2;
+                                    horizontal-stretch: 1;
+                                    value: root.seek-ratio;
+                                    accent: #4696ff;
+                                    changed-value(v) => { root.seek-to-ratio(v); }
+                                }
+
+                                Text {
+                                    text: root.time-text;
+                                    font-size: 11.5px;
+                                    color: #d4d4d8;
+                                    vertical-alignment: center;
+                                }
+
+                                Rectangle {
+                                    y: (parent.height - 28px) / 2;
+                                    width: 26px;
+                                    height: 28px;
+                                    background: transparent;
+                                    Text {
+                                        text: root.muted ? "🔇" : "🔊";
+                                        font-size: 13px;
+                                        horizontal-alignment: center;
+                                        vertical-alignment: center;
+                                    }
+                                    TouchArea {
+                                        mouse-cursor: pointer;
+                                        clicked => { root.toggle-mute(); }
+                                    }
+                                }
+
+                                FaderSlider {
+                                    y: (parent.height - 28px) / 2;
+                                    width: 82px;
+                                    value: root.muted ? 0.0 : root.volume;
+                                    accent: #5fcd96;
+                                    changed-value(v) => { root.set-volume(v); }
+                                }
+
+                                ComboBox {
+                                    y: (parent.height - 30px) / 2;
+                                    width: 84px;
+                                    height: 30px;
+                                    model: root.quality-options;
+                                    current-index <=> root.selected-quality-idx;
+                                    selected => { root.quality-selected(self.current-index); }
+                                }
+
+                                ComboBox {
+                                    y: (parent.height - 30px) / 2;
+                                    width: 116px;
+                                    height: 30px;
+                                    model: root.audio-options;
+                                    current-index <=> root.selected-audio-idx;
+                                    selected => { root.audio-selected(self.current-index); }
+                                }
+
+                                Rectangle {
+                                    y: (parent.height - 30px) / 2;
+                                    width: 58px;
+                                    height: 30px;
+                                    border-radius: 7.5px;
+                                    background: fs-touch.pressed ? #262a32 : (root.is-fullscreen ? #3876d6 : (fs-touch.has-hover ? #404654 : #303540));
+                                    border-width: 1px;
+                                    border-color: fs-touch.has-hover ? #ffffff44 : #ffffff20;
+                                    drop-shadow-offset-y: 2px;
+                                    drop-shadow-blur: 4px;
+                                    drop-shadow-color: #00000080;
+
+                                    Text {
+                                        text: root.is-fullscreen ? "Exit" : "Full";
+                                        font-size: 12.5px;
+                                        color: #eeeeef;
+                                        horizontal-alignment: center;
+                                        vertical-alignment: center;
+                                    }
+
+                                    fs-touch := TouchArea {
+                                        mouse-cursor: pointer;
+                                        clicked => {
+                                            player-focus.focus();
+                                            root.toggle-fullscreen();
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            if root.view-mode == 2: ScrollView {
+                width: 100%;
+                height: 100%;
+
+                VerticalLayout {
+                    padding: 24px;
+                    spacing: 12px;
+                    max-width: 660px;
+
+                    HorizontalLayout {
+                        spacing: 12px;
+                        Button {
+                            text: "← Back";
+                            clicked => { root.close-settings(); }
+                        }
+                        Text {
+                            text: "Settings";
+                            font-size: 22px;
+                            font-weight: 700;
+                            color: #f4f4f5;
+                            vertical-alignment: center;
+                        }
+                    }
+
+                    Rectangle { height: 6px; }
+
+                    for row in [
+                        { label: "New Redesigned Home", kind: 0 },
+                        { label: "Scroll Edge Blur", kind: 1 },
+                        { label: "Navigation Bar Animation", kind: 2 },
+                        { label: "Background Playback", kind: 3 },
+                        { label: "Algorithm Caching", kind: 4 },
+                    ]: Rectangle {
+                        height: 54px;
+                        border-radius: 8px;
+                        background: #202127;
+                        border-width: 1px;
+                        border-color: #ffffff10;
+                        HorizontalLayout {
+                            padding-left: 16px;
+                            padding-right: 16px;
+                            Text {
+                                text: row.label;
+                                font-size: 14.5px;
+                                font-weight: 600;
+                                color: #f4f4f5;
+                                vertical-alignment: center;
+                            }
+                            Rectangle { horizontal-stretch: 1; }
+                            if row.kind == 0: Switch {
+                                checked <=> root.redesigned-home;
+                                toggled => { root.redesigned-home-toggled(); }
+                            }
+                            if row.kind == 1: Switch { checked <=> root.edge-blur; }
+                            if row.kind == 2: Switch { checked <=> root.nav-animation; }
+                            if row.kind == 3: Switch { checked <=> root.background-playback; }
+                            if row.kind == 4: Switch { checked <=> root.algo-caching; }
+                        }
+                    }
+
+                    Rectangle {
+                        height: 54px;
+                        border-radius: 8px;
+                        background: #202127;
+                        border-width: 1px;
+                        border-color: #ffffff10;
+                        HorizontalLayout {
+                            padding-left: 16px;
+                            padding-right: 16px;
+                            Text {
+                                text: "Clear Algorithm Suggestions";
+                                font-size: 14.5px;
+                                font-weight: 600;
+                                color: #f4f4f5;
+                                vertical-alignment: center;
+                            }
+                            Rectangle { horizontal-stretch: 1; }
+                            Button {
+                                y: (parent.height - 32px) / 2;
+                                height: 32px;
+                                text: root.cleared-recently ? "Cleared ✓" : "Clear";
+                                clicked => { root.clear-algorithm(); }
+                            }
+                        }
+                    }
+                }
+            }
+
+            if root.sidebar-open && !(root.is-fullscreen && root.view-mode == 1): Rectangle {
+                width: 100%;
+                height: 100%;
+                background: #00000060;
+                TouchArea {
+                    clicked => { root.sidebar-open = false; }
+                }
+            }
+
+            if !(root.is-fullscreen && root.view-mode == 1): Rectangle {
+                x: root.sidebar-open ? 0px : -220px;
+                y: 0px;
+                width: 196px;
+                height: 100%;
+                background: #1e1f26;
+                border-width: 1px;
+                border-color: #ffffff14;
+                drop-shadow-offset-x: 6px;
+                drop-shadow-blur: 18px;
+                drop-shadow-color: root.sidebar-open ? #000000a0 : #00000000;
+
+                animate x {
+                    duration: root.nav-animation ? 280ms : 0ms;
+                    easing: cubic-bezier(0.08, 0.92, 0.22, 1.0);
+                }
+
+                TouchArea {}
+
+                VerticalLayout {
+                    padding: 10px;
+                    spacing: 4px;
+
+                    Text {
+                        text: "RustTube";
+                        font-size: 18px;
+                        font-weight: 700;
+                        color: #f4f4f5;
+                    }
+
+                    Rectangle { height: 1px; background: #ffffff14; }
+
+                    for tab in ["Home", "Music", "Gaming", "News", "Sports", "Learning"]: VerticalLayout {
+                        spacing: 4px;
+                        Rectangle {
+                            height: 36px;
+                            border-radius: 6px;
+                            background: (root.view-mode == 0 && root.active-tab-label == tab)
+                                ? #2c2f3a
+                                : (tab-touch.has-hover ? #252730 : transparent);
+
+                            if root.view-mode == 0 && root.active-tab-label == tab: Rectangle {
+                                x: 2px;
+                                y: 8px;
+                                width: 3px;
+                                height: 20px;
+                                border-radius: 1.5px;
+                                background: #4696ff;
+                            }
+
+                            Text {
+                                x: 14px;
+                                text: tab;
+                                font-size: 14.5px;
+                                font-weight: (root.view-mode == 0 && root.active-tab-label == tab) ? 700 : 400;
+                                color: #f4f4f5;
+                                vertical-alignment: center;
+                            }
+
+                            tab-touch := TouchArea {
+                                mouse-cursor: pointer;
+                                clicked => {
+                                    root.sidebar-open = false;
+                                    root.select-tab(tab);
+                                }
+                            }
+                        }
+                        Rectangle { height: 1px; background: #ffffff0e; }
+                    }
+
+                    Rectangle { vertical-stretch: 1; }
+                    Rectangle { height: 1px; background: #ffffff14; }
+
+                    Rectangle {
+                        height: 38px;
+                        border-radius: 6px;
+                        background: root.view-mode == 2 ? #2c2f3a : (set-touch.has-hover ? #252730 : transparent);
+
+                        HorizontalLayout {
+                            padding-left: 10px;
+                            spacing: 10px;
+
+                            Rectangle {
+                                y: (parent.height - 16px) / 2;
+                                width: 16px;
+                                height: 16px;
+                                border-radius: 8px;
+                                border-width: 2.2px;
+                                border-color: #f4f4f5;
+                                background: transparent;
+                                Rectangle {
+                                    x: 5px;
+                                    y: 5px;
+                                    width: 6px;
+                                    height: 6px;
+                                    border-radius: 3px;
+                                    background: #f4f4f5;
+                                }
+                            }
+
+                            Text {
+                                text: "Settings";
+                                font-size: 14.5px;
+                                font-weight: root.view-mode == 2 ? 700 : 400;
+                                color: #f4f4f5;
+                                vertical-alignment: center;
+                            }
+                        }
+
+                        set-touch := TouchArea {
+                            mouse-cursor: pointer;
+                            clicked => {
+                                root.sidebar-open = false;
+                                if (root.view-mode == 2) {
+                                    root.close-settings();
+                                } else {
+                                    root.open-settings();
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
